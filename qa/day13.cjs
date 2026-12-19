@@ -88,10 +88,12 @@ const dimensions = bytes => [bytes.readUInt32BE(16), bytes.readUInt32BE(20)];
     if(capture){
       await desktop.screenshot({path:'qa-output/desktop.jpg',type:'jpeg',quality:92});
       await desktop.setViewportSize({width:1200,height:630});
+      await desktop.evaluate(()=>scrollTo(0,0));
       await desktop.clock.runFor(150);
       await frame(desktop);
       await desktop.screenshot({path:'public/preview.png'});
       assert.deepEqual(dimensions(await fs.readFile('public/preview.png')),[1200,630]);
+      assert.ok((await pixels(desktop)).bright>85,'The resized portrait is painted in the share preview');
       await desktop.setViewportSize({width:1440,height:900});
       await desktop.clock.runFor(100);
     }

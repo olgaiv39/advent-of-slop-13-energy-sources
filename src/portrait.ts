@@ -23,15 +23,15 @@ const mix = (a: Color, b: Color, t: number): Color =>
   [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
 const ink = (a: Color, opacity = 1) => `rgba(${a.map(Math.round).join(',')}, ${opacity})`;
 const ivory: Color = [235, 213, 176];
-const amber: Color = [231, 173, 101];
-const terra: Color = [220, 121, 106];
-const jade: Color = [101, 178, 153];
-const violet: Color = [155, 140, 191];
-const turquoise: Color = [103, 169, 179];
+const amber: Color = [247, 178, 104];
+const terra: Color = [237, 118, 100];
+const jade: Color = [98, 197, 153];
+const violet: Color = [161, 136, 213];
+const turquoise: Color = [95, 188, 192];
 const night: Color = [65, 81, 114];
-export type Portrait = ReturnType<typeof compose>;
+export type Portrait = ReturnType<typeof properties> & { fit: number };
 
-export function compose(values: readonly number[]) {
+function properties(values: readonly number[]) {
   const [sleep, food, coffee, tea, exercise, nature, music, art, cinema, travel, love, friends,
     solitude, reading, learning, chess, problems, create, achievement] = values.map(v => v / 100) as
     [number,number,number,number,number,number,number,number,number,number,number,number,number,number,number,number,number,number,number];
@@ -44,15 +44,26 @@ export function compose(values: readonly number[]) {
   const gold = mix(mix([157, 125, 196], amber, warm), ivory, clamp(.18 + sleep*.15));
   const ember = mix(mix(turquoise, terra, clamp(.62 + art*.24 + love*.09)), violet, clamp(.12 - art*.12 + cinema*.08));
   const canopy = mix(mix(jade, turquoise, clamp(.53 - nature*.28 + tea*.15)), violet, clamp(.21 + intellect*.32));
-  const shadow = mix(night, mix(jade, violet, .38), clamp(.26 + travel*.16 + art*.14));
+  const shadow = mix(night, mix(jade, violet, .38), clamp(.55 + travel*.18 + art*.14));
   return { sleep,food,coffee,tea,exercise,nature,music,art,cinema,travel,love,friends,solitude,reading,learning,chess,problems,
     create,achievement,physical,emotional,intellect,charge,material, warm, colors: [gold,ember,canopy,shadow] };
 }
 
+export function compose(values: readonly number[]): Portrait {
+  const model = { ...properties(values), fit: 1 };
+  let fit = 1;
+  for (let i=0;i<96;i++) for (const s of [-1.22,1.22]) {
+    const [x,y]=vertex(model,i*TAU/96,s);
+    fit=Math.min(fit,355/Math.max(1,Math.abs(x-401)),391/Math.max(1,Math.abs(y-486)));
+  }
+  model.fit=fit;
+  return model;
+}
+
 function vertex(m: Portrait, theta: number, s: number, phase = 0): Point {
-  const form = 1 + .21 * m.physical + .16 * m.charge;
-  const width = 194 * form * (1 + .16*m.food + .17*m.nature - .13*m.solitude + .13*m.travel);
-  const height = 292 * form * (1 + .15*m.exercise + .11*m.sleep + .08*m.love);
+  const form = Math.max(.83,1 + .21 * m.physical + .16 * m.charge);
+  const width = 194 * form * Math.max(.79,1 + .16*m.food + .17*m.nature - .13*m.solitude + .13*m.travel);
+  const height = 292 * form * Math.max(.80,1 + .15*m.exercise + .11*m.sleep + .08*m.love);
   const symmetry = clamp(.43 + m.intellect*.41 + m.chess*.18);
   const a = theta + phase;
   const lean = -.30 - m.exercise*.18 - m.travel*.19 + m.chess*.08;
@@ -67,7 +78,7 @@ function vertex(m: Portrait, theta: number, s: number, phase = 0): Point {
     + m.nature*11*sin(5*a + s)*sin(a) + m.chess*5*Math.sign(cos(4*a))*Math.abs(cos(4*a))**.45;
   const y = height*vertical + wrap*(56 + 17*m.food)*ny
     + m.reading*10*sin(3*a+s*.61) + m.problems*7*sin(7*a+.2);
-  return [401 + x*cos(lean) - y*sin(lean) + 4*m.emotional, 486 + x*sin(lean) + y*cos(lean)];
+  return [401 + (x*cos(lean)-y*sin(lean)+4*m.emotional)*m.fit,486+(x*sin(lean)+y*cos(lean))*m.fit];
 }
 
 function curve(ctx: Context, samples: number, point: (t: number) => Point) {
@@ -96,7 +107,7 @@ export function background(ctx: Context, w: number, h: number, model: Portrait) 
     const rand=seeded(2819);
     for(let i=0;i<dots.data.length;i+=4){
       const on=rand()>.42, a=rand();
-      dots.data[i]=on?223:7;dots.data[i+1]=on?205:11;dots.data[i+2]=on?176:16;dots.data[i+3]=a*(on?13:29);
+      dots.data[i]=on?223:7;dots.data[i+1]=on?205:11;dots.data[i+2]=on?176:16;dots.data[i+3]=a*(on?7:16);
     }
     c.putImageData(dots,0,0);return paper;
   })();
@@ -114,7 +125,7 @@ function halo(ctx: Context,x:number,y:number,r:number,c:Color,alpha:number) {
 }
 
 function perimeter(ctx: Context, m: Portrait) {
-  const extent = 1 + m.achievement*.10 + m.solitude*.21 + m.charge*.08;
+  const extent = Math.min(1.13,1 + m.achievement*.10 + m.solitude*.21 + m.charge*.08);
   ctx.save();
   ctx.translate(399,483);
   ctx.rotate(-.30 - m.travel*.065);
@@ -147,7 +158,7 @@ function lattices(ctx: Context,m:Portrait) {
   ctx.save();
   ctx.translate(403-51*m.solitude,478+25*m.learning);
   ctx.rotate(tilt);
-  ctx.strokeStyle=ink(m.colors[2]!,.07+weight*.18);
+  ctx.strokeStyle=ink(m.colors[2]!,.069+weight*.29);
   ctx.lineWidth=.65;
   for(let i=-columns;i<=columns;i++){
     const x=i*cell;
@@ -213,10 +224,61 @@ function signature(ctx: Context,m:Portrait) {
   }
 }
 
+function veil(ctx: Context, m: Portrait) {
+  const count=51;
+  const [gold,rust,green,blue]=m.colors as [Color,Color,Color,Color];
+  const rand=seeded(91207);
+  const twist=1.28 + m.create*.25 + m.music*.14 - m.chess*.18 - m.sleep*.10;
+  const amplitude=(143 + m.create*39 + m.travel*37 + m.love*15) * (.89 + m.charge*.31) * m.fit;
+  const height=(625 + m.sleep*21 + m.exercise*49) * (.88 + m.charge*.24) * m.fit;
+  const offset=.68+ m.travel*.59-m.love*.24 + m.chess*.61 - m.tea*.38;
+  const sweep = (u:number, band:number, shift:number):Point => {
+    const a=TAU*(u*twist+offset)+shift;
+    const thickness=(.23+.72*sin(Math.PI*u)**.65)*(1+.36*m.food);
+    const x=401 + amplitude*sin(a)*(.55+.45*sin(u*Math.PI)) + cos(a+.64)*band*61*thickness
+      + (u-.5)*(39+57*m.travel-21*m.chess) + m.problems*11*sin(a*3+band*.18);
+    const y=476+(u-.5)*height + (32+m.music*21)*sin(a*.88)
+      + band*39*thickness*sin(a-1.6)+15*m.tea*cos(a*1.6+band*.51);
+    return [x,y];
+  };
+  const threads=[gold,rust,green,blue].map((pigment,i)=>{
+    const g=ctx.createLinearGradient(380,175,427,793);
+    g.addColorStop(0,ink(pigment,0));
+    g.addColorStop(.14,ink(mix(pigment,rust,.30),.57));
+    g.addColorStop(.33,ink(pigment,.92));
+    g.addColorStop(.51,ink(mix(pigment,green,.48),.43));
+    g.addColorStop(.67,ink(mix(pigment,gold,.34),.91));
+    g.addColorStop(.83,ink(mix(pigment,ivory,i===0?.34:.13),.71));
+    g.addColorStop(1,ink(pigment,.015));
+    return g;
+  });
+  for(let i=0;i<11;i++){
+    const band=(i/10-.5)*2;
+    ctx.strokeStyle=threads[i%3]!;
+    ctx.lineWidth=3.0+5.25*(1-Math.abs(band));
+    ctx.globalAlpha=.105+.027*Math.abs(m.create);
+    curve(ctx,101,u=>sweep(u,band,band*.014));
+  }
+  for(let i=0;i<count;i++){
+    const band=(i/(count-1)-.5)*2.22, r=rand(), slip=rand()*.044;
+    ctx.strokeStyle=threads[(Math.floor(i/14)+Math.round(m.art*.5)+4)%4]!;
+    ctx.lineWidth=i%8===0 ? 1.65 + r*.60 : .55+r*.63;
+    ctx.globalAlpha=.20+r*.35+(i%9===0?.13:0);
+    curve(ctx,99,t=>sweep(slip+t*(1-slip*1.47),band,(r-.5)*(.081-.039*m.sleep)));
+  }
+  ctx.globalAlpha=1;
+  for(let i=0;i<155;i++){
+    const u=.1+rand()*.77;
+    const p=sweep(u,(rand()-.5)*2.48,rand()*.12);
+    ctx.fillStyle=ink(i%4===0 ? ivory : i%2===0 ? gold : green,.14+rand()*.54);
+    const r=.5+rand()*(i%9===0?2.16:.96);ctx.fillRect(p[0],p[1],r,r);
+  }
+}
+
 export function sculpture(ctx: Context, m: Portrait, strands: number) {
   const [gold, ember, canopy, shadow]=m.colors as [Color,Color,Color,Color];
-  halo(ctx,444,343,234,ember,.086+Math.max(0,m.art)*.075);
-  halo(ctx,368,612,259,canopy,.104+Math.abs(m.tea)*.045);
+  halo(ctx,444,343,234,ember,.116+Math.max(0,m.art)*.098);
+  halo(ctx,368,612,259,canopy,.127+Math.abs(m.tea)*.061);
   halo(ctx,525,562,147,gold,.04+Math.abs(m.coffee)*.086);
   const eclipse = .045 + Math.abs(m.cinema)*.084;
   halo(ctx,311+m.cinema*46,440-m.cinema*30,265,[8,10,15],eclipse*2);
@@ -229,7 +291,7 @@ export function sculpture(ctx: Context, m: Portrait, strands: number) {
     g.addColorStop(0,ink(mix(c,ivory,.23),.13));
     g.addColorStop(.19,ink(c,.78));
     g.addColorStop(.37,ink(mix(c,m.colors[(i+1)%3]!,.24),.83));
-    g.addColorStop(.58,ink(c,.44));
+    g.addColorStop(.58,ink(c,.64));
     g.addColorStop(.79,ink(mix(c,ivory,.32),.73));
     g.addColorStop(1,ink(c,.10));
     return g;
@@ -254,11 +316,12 @@ export function sculpture(ctx: Context, m: Portrait, strands: number) {
     ctx.strokeStyle=gradients[pigment]!;
     const fine=i%8!==0;
     ctx.lineWidth=(fine?.49+dice*.55:1.55+dice*.81)*(1+m.food*.11);
-    ctx.globalAlpha=(fine?.17+dice*.38:.33+dice*.31)*(1+Math.max(0,m.charge)*.15);
+    ctx.globalAlpha=(fine?.25+dice*.42:.43+dice*.34)*(1+Math.max(0,m.charge)*.15);
     curve(ctx,126,t=>vertex(m,TAU*(t*len+a),band+sin(t*TAU*(1.21+m.music*.16)+dice*13)*(.033+m.tea*.021),phase));
   }
   ctx.globalAlpha=1;
   signature(ctx,m);
+  veil(ctx,m);
 
   // Finely etched duet and split contours, lifted from the same field.
   for(let i=0;i<13;i++){

@@ -114,12 +114,35 @@ function updateSize() {
   canvas.height=buffer.height=hh;
   ratio = Math.min(ww/width, hh/923);
   density = w<580?64:116;
-  dirty=true;kick();
+  dirty=true;
+  renderArtwork(performance.now());
+  displayArtwork();
+  kick();
 }
 
 function inPortrait(c: CanvasRenderingContext2D) {
   c.translate((canvas.width-width*ratio)/2,(canvas.height-height*ratio)/2);
   c.scale(ratio,ratio);
+}
+
+function renderArtwork(now: number) {
+  const before=performance.now();
+  const blend = reduced.matches ? 1 : .40;
+  drawnValues = values.map((n,i) => {
+    const shown=drawnValues[i]!;
+    const next = shown+(n-shown)*blend;
+    return Math.abs(n-next) <= .075 ? n : next;
+  });
+  portrait=compose(drawnValues);
+  background(layer,canvas.width,canvas.height,portrait);
+  layer.save();inPortrait(layer);sculpture(layer,portrait,140);layer.restore();
+  if(performance.now()-before>32) density=Math.max(42,Math.round(density*.85));
+  dirty=false;painted=now;
+}
+
+function displayArtwork() {
+  ctx.drawImage(buffer,0,0);
+  ctx.save();inPortrait(ctx);drift(ctx,portrait,motion,reduced.matches ? 52 : density);ctx.restore();
 }
 
 function frame(now: number) {
@@ -128,24 +151,10 @@ function frame(now: number) {
   if(last && now-last<30 && !dirty) {kick();return;}
   const dt = last ? Math.min(.09,(now-last)/1000) : .016;
   last = now;
-  const remaining = drawnValues.some((n,i)=>Math.abs(n-values[i]!)>.075);
-  if(dirty || (remaining && now-painted>=54)){
-    const before=performance.now();
-    const blend = reduced.matches ? 1 : .40;
-    drawnValues = values.map((n,i) => {
-      const shown=drawnValues[i]!;
-      const next = shown+(n-shown)*blend;
-      return Math.abs(n-next) <= .075 ? n : next;
-    });
-    portrait=compose(drawnValues);
-    background(layer,canvas.width,canvas.height,portrait);
-    layer.save();inPortrait(layer);sculpture(layer,portrait,140);layer.restore();
-    if(performance.now()-before>32) density=Math.max(42,Math.round(density*.85));
-    dirty=false;painted=now;
-  }
-  ctx.drawImage(buffer,0,0);
+  const remaining = drawnValues.some((n,i)=>n!==values[i]);
+  if(dirty || (remaining && now-painted>=54)) renderArtwork(now);
   if(playing) motion+=dt;
-  ctx.save();inPortrait(ctx);drift(ctx,portrait,motion,playing ? density : 52);ctx.restore();
+  displayArtwork();
   if(playing || remaining) kick(); else last=0;
 }
 
@@ -290,7 +299,7 @@ async function exportPng(poster: boolean, includeTitle: boolean) {
   const final=compose(values);
   background(c,width,height,final);
   c.save();
-  if(poster){c.translate(42,16);c.scale(.895,.860);}
+  if(poster){c.translate(50,16);c.scale(.875,.875);}
   sculpture(c,final,140);drift(c,final,1.8,130);
   c.restore();
   if(poster){
