@@ -1,2 +1,2 @@
-4e67528a7a968c9bf1caf2f5800076669dbc912bcd313d0ab0248063ff12951f  public/preview.png
-7581b4ef2b332de580e9b17ceda1f883f7c5446544defd3bb960a15c2e6f5b4d  qa-output/gallery-poster.png
+9842d496edf651e179aad339f2e8df299d556c80b8bcf6d07f21d66b4f237ca0  public/preview.png
+c816ca510666c7aef9a037092504d73aa464472ec107262aaf0d5e122e0a6504  qa-output/gallery-poster.png
