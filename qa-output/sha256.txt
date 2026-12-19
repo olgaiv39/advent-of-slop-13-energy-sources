@@ -1,0 +1,2 @@
+4e67528a7a968c9bf1caf2f5800076669dbc912bcd313d0ab0248063ff12951f  public/preview.png
+7581b4ef2b332de580e9b17ceda1f883f7c5446544defd3bb960a15c2e6f5b4d  qa-output/gallery-poster.png
