@@ -19,3 +19,7 @@ pnpm build
 - The [Advent starter](https://github.com/QuesmaOrg/advent-of-slop-template) supplies the badge and GitHub Pages workflow.
 - All imagery is locally rendered from original TypeScript procedures. The interface and printed typography use system fonts.
 - Built with OpenAI GPT-6 using Codex. Exact token usage was unavailable.
+
+## Docker
+
+Run `docker compose up --build` to serve the production build locally. See the [Docker guide](docs/docker.md) for the port, development and validation commands.
