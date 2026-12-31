@@ -61,11 +61,20 @@ function controls({ key, seed, readFails, clipboard }) {
     probe.revoked.push(url);
     return revoke(url);
   };
-  const timeout = window.setTimeout;
+  const timeout = window.setTimeout, cancel = window.clearTimeout;
+  let nextHeldSave = -1;
+  probe.pendingSaves = new Map();
   window.setTimeout = function(callback, delay, ...args) {
     if (delay === 1800) { probe.cleanup.push(() => callback(...args)); return 0; }
-    if (delay === 110 && probe.holdSave) return 0;
+    if (delay === 110 && probe.holdSave) {
+      const id = nextHeldSave--;
+      probe.pendingSaves.set(id, () => callback(...args));
+      return id;
+    }
     return timeout.call(this, callback, delay, ...args);
+  };
+  window.clearTimeout = function(id) {
+    if (!probe.pendingSaves.delete(id)) cancel.call(this, id);
   };
 }
 
@@ -320,6 +329,158 @@ async function main() {
       assert.equal(await page.locator('.stage.expanded').count(), 0);
       assert.equal(await page.locator('#full').getAttribute('aria-label'), 'Fullscreen');
     }, { seed: original });
+
+    const setHash = (page, values) => page.evaluate(hash => { location.hash = hash; }, shareHash(values));
+    await run('pending-title-before-preview-reload', async page => {
+      const latest = 'Latest · ' + privateTitle;
+      await page.evaluate(() => { day13Probe.holdSave = true; });
+      await page.locator('#local-title').fill(latest);
+      assert.equal(await page.evaluate(() => day13Probe.pendingSaves.size), 1);
+      assert.equal((await state(page)).title, 'Old');
+
+      await setHash(page, vector);
+      await page.locator('#adopt-portrait').waitFor();
+      assert.equal(await page.evaluate(() => day13Probe.pendingSaves.size), 0);
+      assert.deepEqual(await sliders(page), vector);
+      assert.equal(await page.locator('#local-title').inputValue(), '');
+
+      await page.reload();
+      assert.deepEqual(await sliders(page), vector);
+      await page.locator('#return-portrait').click();
+      assert.deepEqual({
+        displayed: await page.locator('#local-title').inputValue(),
+        saved: await state(page),
+      }, { displayed: latest, saved: draft(83, latest) });
+    }, { seed: draft(83, 'Old') });
+
+    await run('pending-slider-history-and-consecutive-previews', async page => {
+      await page.evaluate(() => { day13Probe.holdSave = true; });
+      await page.locator('#source-0').evaluate(input => {
+        input.value = '21';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      const saved = { values: [21, ...original.values.slice(1)], title: privateTitle };
+      assert.equal(await page.evaluate(() => day13Probe.pendingSaves.size), 1);
+      assert.equal((await state(page)).values[0], 83);
+      await setHash(page, vector);
+      await page.waitForFunction(() => document.querySelector('#source-0').value === '-37');
+      assert.deepEqual(await state(page), saved);
+      await setHash(page, draft(49).values);
+      await page.waitForFunction(() => document.querySelector('#source-0').value === '49');
+      await page.goBack();
+      await page.waitForFunction(() => document.querySelector('#source-0').value === '-37');
+      await page.goBack();
+      await page.locator('#adopt-portrait').waitFor({ state: 'hidden' });
+      assert.deepEqual(await sliders(page), saved.values);
+      await page.goForward();
+      await page.locator('#adopt-portrait').waitFor();
+      await page.goForward();
+      await page.waitForFunction(() => document.querySelector('#source-0').value === '49');
+      await page.locator('#local-title').fill('Unsaved shared edit');
+      await page.locator('#reset').click();
+      assert.deepEqual(await state(page), saved);
+      await page.locator('#return-portrait').click();
+      assert.equal(await page.locator('#local-title').inputValue(), privateTitle);
+      assert.deepEqual(await sliders(page), saved.values);
+    }, { seed: original });
+
+    await run('preview-entry-write-denial-and-retry', async page => {
+      await page.evaluate(() => { day13Probe.holdSave = day13Probe.writeFails = true; });
+      await page.locator('#local-title').fill('Recover after navigation');
+      await setHash(page, vector);
+      await page.locator('#adopt-portrait').waitFor();
+      assert.match(await page.locator('#storage-status').textContent(), /Unsaved edits to your local portrait/);
+      assert.deepEqual(await state(page), original);
+      await page.locator('#return-portrait').click();
+      assert.equal(await page.locator('#local-title').inputValue(), 'Recover after navigation');
+      await page.evaluate(() => { day13Probe.writeFails = false; });
+      await page.locator('#retry-portrait').click();
+      assert.deepEqual(await state(page), draft(83, 'Recover after navigation'));
+    }, { seed: original });
+
+    await run('preview-entry-conflict-and-consent', async (page, context) => {
+      await page.evaluate(() => { day13Probe.holdSave = true; });
+      await page.locator('#local-title').fill('Edited local title');
+      const other = await context.newPage();
+      await other.goto(base);
+      await other.locator('#reset').click();
+      await page.locator('#storage-status').getByText(/changed in another tab/).waitFor();
+      await page.locator('#review-storage').click();
+      assert(await page.locator('#replace-portrait').isEnabled());
+      await setHash(page, vector);
+      await page.waitForFunction(() => document.querySelector('#source-0').value === '-37');
+      assert.match(await page.locator('#review-status').textContent(), /portrait on screen changed.*Unsaved edits to your local portrait/i);
+      assert(await page.locator('#replace-portrait').isDisabled());
+      assert(await page.locator('#restore-portrait').isDisabled());
+      await page.getByRole('button', { name: 'Cancel storage review' }).click();
+      assert.match(await page.locator('#storage-status').textContent(), /Unsaved edits to your local portrait/);
+      assert.deepEqual(await state(other), draft(0, privateTitle));
+      await page.locator('#return-portrait').click();
+      assert.equal(await page.locator('#local-title').inputValue(), 'Edited local title');
+      assert.deepEqual(await sliders(page), original.values);
+      assert.deepEqual(await state(other), draft(0, privateTitle));
+    }, { seed: original });
+
+    await run('preview-entry-unreadable-startup', async page => {
+      await page.evaluate(() => { day13Probe.holdSave = true; });
+      await page.locator('#local-title').fill('Local title held in memory');
+      await setHash(page, vector);
+      await page.locator('#adopt-portrait').waitFor();
+      assert.match(await page.locator('#storage-status').textContent(), /Unsaved edits to your local portrait/);
+      assert.deepEqual(await state(page), original);
+      await page.locator('#return-portrait').click();
+      assert.equal(await page.locator('#local-title').inputValue(), 'Local title held in memory');
+      await page.goto('about:blank');
+      await page.goto(base);
+      assert.deepEqual(await state(page), original);
+    }, { seed: original, readFails: true });
+
+    await run('pagehide-saves-only-the-local-draft', async page => {
+      assert.equal(await state(page), null);
+      await page.evaluate(() => { day13Probe.holdSave = true; });
+      await page.locator('#local-title').fill('First-use portrait');
+      const first = { values: await sliders(page), title: 'First-use portrait' };
+      assert.equal(await page.evaluate(() => day13Probe.pendingSaves.size), 1);
+      await page.goto('about:blank');
+      await page.goto(base);
+      assert.deepEqual(await state(page), first);
+      await setHash(page, vector);
+      await page.locator('#adopt-portrait').waitFor();
+      await page.locator('#local-title').fill('Shared title stays temporary');
+      await page.goto('about:blank');
+      await page.goto(base);
+      assert.deepEqual(await state(page), first);
+      assert.equal(await page.locator('#local-title').inputValue(), first.title);
+    });
+
+    await run('obsolete-clipboard-success-is-silent', async page => {
+      await page.locator('#share').click();
+      await page.locator('#copy').click();
+      await copyCount(page, 1);
+      await page.keyboard.press('Escape');
+      await page.locator('#reset').click();
+      await page.locator('#share').click();
+      await page.locator('#copy').click();
+      await page.evaluate(() => day13Probe.pendingCopy[0].resolve());
+      await copyCount(page, 2);
+      assert.equal(await page.locator('#copy-status').textContent(), '');
+      await page.evaluate(() => day13Probe.pendingCopy[1].resolve());
+      await success(page, 'Configuration link copied.');
+    }, { clipboard: true });
+
+    await run('obsolete-export-failure-is-silent', async page => {
+      await page.evaluate(() => { day13Probe.pngMode = 'fail'; });
+      await page.locator('#download').click();
+      await page.locator('#save-png').click();
+      await pngCount(page, 1);
+      await page.keyboard.press('Escape');
+      await page.locator('#download').click();
+      assert(await page.locator('#save-png').isDisabled());
+      await page.evaluate(() => day13Probe.pendingPng[0].release());
+      await page.waitForFunction(() => !document.querySelector('#save-png').disabled);
+      assert(await page.locator('#download-dialog').isVisible());
+      assert.equal(await page.locator('#print-status').textContent(), '');
+    });
 
     await run('manual-pause-ownership', async page => {
       await page.locator('#pause').click();

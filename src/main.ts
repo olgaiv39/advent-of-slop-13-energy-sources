@@ -229,6 +229,7 @@ let reviewed: ReturnType<PortraitStorage['review']> | undefined;
 let saveProblem = storage.problem;
 let unsaved = false;
 let saveTimer = 0;
+const pendingLocalWarning = 'Unsaved edits to your local portrait are still in this tab. Return to your portrait before reloading or closing.';
 
 function showSession() {
   element('preview-message').hidden = !previewing;
@@ -238,7 +239,9 @@ function showSession() {
   element('retry-portrait').hidden = previewing || !unsaved || storage.problem !== undefined
     || (saveProblem !== 'write' && saveProblem !== 'unavailable');
   element('review-storage').hidden = !saveProblem;
-  element('storage-status').textContent = saveProblem ? storageMessages[saveProblem] : '';
+  const problem = saveProblem ? storageMessages[saveProblem] : '';
+  const pending = previewing && unsaved ? pendingLocalWarning : '';
+  element('storage-status').textContent = [problem, pending].filter(Boolean).join(' ');
 }
 
 function persist() {
@@ -400,8 +403,12 @@ window.addEventListener('pagehide',persist);
 window.addEventListener('hashchange', () => {
   const incoming = fromHash(location.hash);
   if (!incoming && !previewing) return;
-  if (storageDialog.open) invalidateReview('The portrait on screen changed. Open a new review.');
-  clearTimeout(saveTimer);
+  if (storageDialog.open) {
+    const changed = 'The portrait on screen changed. Open a new review.';
+    invalidateReview(unsaved ? changed + ' ' + pendingLocalWarning : changed);
+  }
+  // The pending draft belongs to the local view we are leaving.
+  if (!previewing) persist();
   previewing = incoming !== null;
   applyDraft(incoming ? { values: incoming, title: '' } : localDraft);
 });
