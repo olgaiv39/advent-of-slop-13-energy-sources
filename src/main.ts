@@ -1,19 +1,21 @@
 import './style.css';
-import { fromHash, groups, neutral, presets, sources, toHash, valuesFrom } from './sources';
+import { fromHash, groups, neutral, presets, sources, toHash } from './sources';
 import { background, compose, drift, height, sculpture, width } from './portrait';
+import { copyLink } from './clipboard';
+import { PortraitStorage, sessionKey } from './session';
+import type { PortraitDraft, SaveProblem } from './session';
 
 const app = document.querySelector<HTMLElement>('#app')!;
-const storage = 'what-keeps-us-going-v1';
+const storage = new PortraitStorage(() => localStorage);
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
-let title = '';
-let values: number[] = [...presets[0].values];
-try {
-  const saved = JSON.parse(localStorage.getItem(storage) ?? 'null');
-  values = valuesFrom(saved?.values) ?? values;
-  if (typeof saved?.title === 'string') title = saved.title.slice(0, 60);
-} catch { /* Local storage can be disabled. */ }
-values = fromHash(location.hash) ?? values;
-let playing = !reduced.matches;
+const recovered = 'draft' in storage.startup ? storage.startup.draft : undefined;
+let localDraft: PortraitDraft = { values: recovered?.values ?? [...presets[0].values], title: recovered?.title ?? '' };
+const incoming = fromHash(location.hash);
+let previewing = incoming !== null;
+let title = previewing ? '' : localDraft.title;
+let values = incoming ?? [...localDraft.values];
+let motionChoice: boolean | undefined;
+const playing = () => motionChoice ?? !reduced.matches;
 
 let offset = 0;
 app.innerHTML = `
@@ -40,6 +42,17 @@ app.innerHTML = `
           <button id="download" class="primary" type="button">Download artwork <span aria-hidden="true">↓</span></button>
         </div>
       </figcaption>
+      <section id="session-notice" class="session-notice" aria-label="Portrait storage" hidden>
+        <p id="preview-message" hidden>You’re viewing a shared portrait. Edits here stay in this tab until you save them.</p>
+        <p id="storage-status" role="status"></p>
+        <div class="session-actions">
+          <button type="button" class="secondary" id="adopt-portrait" hidden>Save as my portrait</button>
+          <button type="button" class="secondary" id="return-portrait" hidden>Return to my portrait</button>
+          <button type="button" class="secondary" id="retry-portrait" hidden>Retry saving</button>
+          <button type="button" class="secondary" id="review-storage" hidden>Review storage</button>
+        </div>
+      </section>
+      <p id="fullscreen-status" class="session-status" role="status" hidden></p>
     </figure>
 
     <section id="controls" class="controls" aria-label="Portrait controls">
@@ -79,6 +92,16 @@ app.innerHTML = `
     <label for="share-url" class="sr-only">Configuration URL</label><input id="share-url" readonly>
     <button id="copy" type="button" class="primary">Copy link <span aria-hidden="true">↗</span></button>
     <div id="copy-status" role="status"></div>
+  </dialog>
+  <dialog id="storage-dialog" aria-labelledby="storage-heading">
+    <form method="dialog" class="dialog-close"><button type="submit" class="art-button" aria-label="Cancel storage review">×</button></form>
+    <h2 id="storage-heading">Review portrait storage</h2>
+    <p id="review-description"></p>
+    <p id="review-status" role="status"></p>
+    <div class="session-actions">
+      <button type="button" class="secondary" id="restore-portrait">Use saved portrait</button>
+      <button type="button" class="primary" id="replace-portrait">Replace saved portrait</button>
+    </div>
   </dialog>
 `;
 
@@ -153,9 +176,9 @@ function frame(now: number) {
   last = now;
   const remaining = drawnValues.some((n,i)=>n!==values[i]);
   if(dirty || (remaining && now-painted>=54)) renderArtwork(now);
-  if(playing) motion+=dt;
+  if(playing()) motion+=dt;
   displayArtwork();
-  if(playing || remaining) kick(); else last=0;
+  if(playing() || remaining) kick(); else last=0;
 }
 
 function kick(){ if(!drawId && !document.hidden) drawId=requestAnimationFrame(frame); }
@@ -188,39 +211,175 @@ function refresh() {
   element('positive').textContent=strongest(1);
   element('negative').textContent=strongest(-1);
   const pause=element('pause');
-  pause.textContent=playing?'Pause animation':'Resume animation';
-  pause.setAttribute('aria-pressed',String(!playing));
-  gallery.dataset.playing=String(playing);
+  pause.textContent=playing()?'Pause animation':'Resume animation';
+  pause.setAttribute('aria-pressed',String(!playing()));
+  gallery.dataset.playing=String(playing());
 }
-let saveTimer=0;
-function saveSoon() {
-  clearTimeout(saveTimer);
-  saveTimer=window.setTimeout(persist,110);
-}
-function persist() {
-  try {localStorage.setItem(storage,JSON.stringify({values,title}));} catch { /* Local storage can be disabled. */ }
-}
-function currentLink() {
-  const link=new URL(location.href);
-  link.hash=toHash(values);
-  return link.href;
-}
-function replaceSharedHash() {
-  if(fromHash(location.hash)) history.replaceState(null,'',currentLink());
-}
-function setValues(next: readonly number[]) {
-  values=[...next];refresh();persist();replaceSharedHash();dirty=true;kick();
+const storageMessages: Record<SaveProblem, string> = {
+  conflict: 'Saved portrait storage changed in another tab. Review storage to load or replace it.',
+  damaged: 'Your saved portrait is damaged. Review storage to recover any readable details.',
+  unsupported: 'This saved portrait uses an unsupported format. Review storage before replacing it.',
+  unavailable: 'Portrait storage is unavailable. Your changes can stay open in this tab.',
+  write: 'Your portrait could not be saved. Your changes are still open here.',
+};
+const storageDialog = element<HTMLDialogElement>('storage-dialog');
+const restoreButton = element<HTMLButtonElement>('restore-portrait');
+const replaceButton = element<HTMLButtonElement>('replace-portrait');
+let reviewed: ReturnType<PortraitStorage['review']> | undefined;
+let saveProblem = storage.problem;
+let unsaved = false;
+let saveTimer = 0;
+
+function showSession() {
+  element('preview-message').hidden = !previewing;
+  element('adopt-portrait').hidden = !previewing;
+  element('return-portrait').hidden = !previewing;
+  element('session-notice').hidden = !previewing && !saveProblem;
+  element('retry-portrait').hidden = previewing || !unsaved || storage.problem !== undefined
+    || (saveProblem !== 'write' && saveProblem !== 'unavailable');
+  element('review-storage').hidden = !saveProblem;
+  element('storage-status').textContent = saveProblem ? storageMessages[saveProblem] : '';
 }
 
-for(const slider of sliders){
-  slider.addEventListener('input',()=>{
-    values[Number(slider.dataset.source)]=Number(slider.value);
-    refresh();saveSoon();kick();
-  });
-  slider.addEventListener('change',()=>{persist();replaceSharedHash();});
+function persist() {
+  clearTimeout(saveTimer);
+  if (!unsaved || previewing || storageDialog.open) return;
+  const result = storage.save(localDraft);
+  unsaved = result !== true;
+  saveProblem = result === true ? undefined : result;
+  showSession();
 }
-for(const [i,b] of buttons.entries()) b.addEventListener('click',()=>setValues(presets[i]!.values));
-label.addEventListener('input',()=>{title=label.value;refresh();saveSoon();});
+
+function setProblem(problem: SaveProblem) {
+  saveProblem = problem;
+  showSession();
+}
+
+function configurationLink() {
+  const link = new URL(location.href);
+  link.search = '';
+  link.hash = toHash(values);
+  return link.href;
+}
+function writeViewHash(hash: string) {
+  const address = new URL(location.href);
+  address.hash = hash;
+  history.replaceState(null, '', address);
+}
+function applyDraft(draft: PortraitDraft) {
+  values = [...draft.values];
+  title = label.value = draft.title;
+  refresh();
+  showSession();
+  dirty = true;
+  kick();
+}
+function edit(immediately: boolean) {
+  if (previewing) {
+    if (immediately) writeViewHash(toHash(values));
+    return;
+  }
+  localDraft = { values: [...values], title };
+  unsaved = true;
+  if (immediately) persist();
+  else {
+    clearTimeout(saveTimer);
+    saveTimer = window.setTimeout(persist, 110);
+  }
+}
+function setValues(next: readonly number[]) {
+  values = [...next];
+  refresh();
+  edit(true);
+  dirty = true;
+  kick();
+}
+
+function invalidateReview(message: string) {
+  reviewed = undefined;
+  restoreButton.disabled = replaceButton.disabled = true;
+  element('review-status').textContent = message;
+}
+function reviewStorage() {
+  const record = reviewed = storage.review();
+  const canRestore = 'draft' in record && Boolean(record.draft);
+  restoreButton.hidden = !canRestore;
+  restoreButton.disabled = false;
+  replaceButton.disabled = record.kind === 'unavailable';
+  replaceButton.textContent = record.kind === 'missing' ? 'Save this portrait' : 'Replace saved portrait';
+  const descriptions = {
+    missing: 'There is no saved portrait in this browser.',
+    saved: 'There is a saved portrait in this browser. You can load it or replace it with the portrait on screen.',
+    damaged: 'The saved portrait is damaged. Replacing it removes the original record.',
+    unsupported: 'The saved portrait uses an unsupported format. Replacing it removes the original record.',
+    unavailable: 'Storage could not be read. Close this review and try again when storage is available.',
+  };
+  element('review-description').textContent = descriptions[record.kind];
+  element('review-status').textContent = record.kind !== 'unavailable' && 'draft' in record && record.draft?.title
+    ? 'Saved title: ' + record.draft.title : '';
+  storageDialog.showModal();
+}
+function finishRecovery(draft: PortraitDraft) {
+  clearTimeout(saveTimer);
+  localDraft = draft;
+  previewing = unsaved = false;
+  saveProblem = storage.problem;
+  if (fromHash(location.hash)) writeViewHash('');
+  applyDraft(localDraft);
+  storageDialog.close();
+  element('create').focus();
+}
+
+element('adopt-portrait').addEventListener('click', reviewStorage);
+element('review-storage').addEventListener('click', reviewStorage);
+element('retry-portrait').addEventListener('click', persist);
+element('return-portrait').addEventListener('click', () => {
+  previewing = false;
+  if (fromHash(location.hash)) writeViewHash('');
+  applyDraft(localDraft);
+  element('create').focus();
+});
+restoreButton.addEventListener('click', () => {
+  if (!reviewed || !('draft' in reviewed) || !reviewed.draft) return;
+  const result = storage.restore(reviewed);
+  if (result === true) finishRecovery({
+    values: reviewed.draft.values ?? [...presets[0].values], title: reviewed.draft.title ?? '',
+  });
+  else {
+    setProblem(result);
+    invalidateReview('The reviewed portrait is no longer available. Open a new review.');
+  }
+});
+replaceButton.addEventListener('click', () => {
+  if (!reviewed) return;
+  const draft = { values: [...values], title };
+  const result = storage.replace(draft, reviewed);
+  if (result === true) finishRecovery(draft);
+  else {
+    setProblem(result);
+    invalidateReview('The portrait was not saved. Open a new review before trying again.');
+  }
+});
+window.addEventListener('storage', event => {
+  if (event.key !== null && event.key !== sessionKey) return;
+  try { if (event.storageArea === sessionStorage) return; }
+  catch { /* Treat an unidentified storage event conservatively. */ }
+  storage.externalChange();
+  setProblem('conflict');
+  if (storageDialog.open) invalidateReview('Storage changed during this review. Open a new review to continue.');
+});
+
+for (const slider of sliders) {
+  slider.addEventListener('input', () => {
+    values[Number(slider.dataset.source)] = Number(slider.value);
+    refresh();
+    edit(false);
+    kick();
+  });
+  slider.addEventListener('change', () => edit(true));
+}
+for (const [i,b] of buttons.entries()) b.addEventListener('click', () => setValues(presets[i]!.values));
+label.addEventListener('input', () => { title = label.value; refresh(); edit(false); });
 element('create').addEventListener('click',()=>{
   groupsUI[0]!.open=true;
   sliders[0]!.focus({preventScroll:true});
@@ -231,16 +390,20 @@ element('randomize').addEventListener('click',()=>{
   const draw=crypto.getRandomValues(new Uint8Array(sources.length));
   setValues(Array.from(draw,n=>Math.round(n/255*200-100)));
 });
-element('pause').addEventListener('click',()=>{playing=!playing;last=0;refresh();kick();});
-reduced.addEventListener('change',()=>{playing=!reduced.matches;last=0;refresh();kick();});
+element('pause').addEventListener('click',()=>{motionChoice=!playing();last=0;refresh();kick();});
+reduced.addEventListener('change',()=>{last=0;refresh();kick();});
 document.addEventListener('visibilitychange',()=>{
   if(document.hidden){cancelAnimationFrame(drawId);drawId=0;last=0;}
   else kick();
 });
 window.addEventListener('pagehide',persist);
-window.addEventListener('hashchange',()=>{
-  const incoming=fromHash(location.hash);
-  if(incoming) setValues(incoming);
+window.addEventListener('hashchange', () => {
+  const incoming = fromHash(location.hash);
+  if (!incoming && !previewing) return;
+  if (storageDialog.open) invalidateReview('The portrait on screen changed. Open a new review.');
+  clearTimeout(saveTimer);
+  previewing = incoming !== null;
+  applyDraft(incoming ? { values: incoming, title: '' } : localDraft);
 });
 
 function onFullscreen() {
@@ -249,15 +412,23 @@ function onFullscreen() {
   element('full').title=full?'Exit fullscreen':'Fullscreen';
   updateSize();
 }
-element('full').addEventListener('click',async ()=>{
-  if(document.fullscreenElement===stage) { await document.exitFullscreen();return; }
-  if(stage.classList.contains('expanded')){stage.classList.remove('expanded');onFullscreen();return;}
+let fullscreenPending = false;
+element('full').addEventListener('click', async () => {
+  if (fullscreenPending) return;
+  const status = element('fullscreen-status');
+  status.hidden = true;
+  fullscreenPending = true;
   try {
-    if(!stage.requestFullscreen) throw new Error('Fullscreen unavailable');
-    await stage.requestFullscreen();
+    if (document.fullscreenElement === stage) await document.exitFullscreen();
+    else if (stage.classList.contains('expanded')) { stage.classList.remove('expanded'); onFullscreen(); }
+    else {
+      try { await stage.requestFullscreen(); }
+      catch { stage.classList.add('expanded'); onFullscreen(); }
+    }
   } catch {
-    stage.classList.add('expanded');onFullscreen();
-  }
+    status.textContent = 'Fullscreen could not be closed. Try again or press Escape.';
+    status.hidden = false;
+  } finally { fullscreenPending = false; }
 });
 document.addEventListener('fullscreenchange',onFullscreen);
 document.addEventListener('keydown',e=>{
@@ -266,37 +437,42 @@ document.addEventListener('keydown',e=>{
 
 const share=element<HTMLDialogElement>('share-dialog');
 const download=element<HTMLDialogElement>('download-dialog');
-element('share').addEventListener('click',()=>{
-  const address=currentLink();
-  history.replaceState(null,'',address);
-  element<HTMLInputElement>('share-url').value=address;
-  element('copy-status').textContent='';
+let copyRequest = 0;
+element('share').addEventListener('click', () => {
+  copyRequest++;
+  element<HTMLInputElement>('share-url').value = configurationLink();
+  element('copy-status').textContent = '';
   share.showModal();
 });
-element('copy').addEventListener('click',async ()=>{
-  const input=element<HTMLInputElement>('share-url');
+element('copy').addEventListener('click', async () => {
+  const request = ++copyRequest;
+  const owns = () => share.open && request === copyRequest;
+  const input = element<HTMLInputElement>('share-url');
   try {
-    await navigator.clipboard.writeText(input.value);
-    element('copy-status').textContent='Configuration link copied.';
+    await copyLink(input.value, owns);
+    if (owns()) element('copy-status').textContent = 'Configuration link copied.';
   } catch {
-    input.focus();input.select();
-    element('copy-status').textContent='Copy the selected link.';
+    if (!owns()) return;
+    input.focus(); input.select();
+    element('copy-status').textContent = 'Copy the selected link.';
   }
 });
-element('download').addEventListener('click',()=>{
-  element('print-status').textContent='';
+let downloadView = 0;
+element('download').addEventListener('click', () => {
+  downloadView++;
+  element('print-status').textContent = '';
   download.showModal();
 });
 download.addEventListener('change',()=>{
   element('include-label').hidden=download.querySelector<HTMLInputElement>('input[name="print"]:checked')?.value!=='poster';
 });
 
-async function exportPng(poster: boolean, includeTitle: boolean) {
+async function exportPng(snapshot: PortraitDraft, poster: boolean, includeTitle: boolean) {
   const picture=document.createElement('canvas');
   picture.width=2400;picture.height=3000;
   const c=picture.getContext('2d')!;
   c.scale(3,3);
-  const final=compose(values);
+  const final=compose(snapshot.values);
   background(c,width,height,final);
   c.save();
   if(poster){c.translate(50,16);c.scale(.875,.875);}
@@ -306,7 +482,7 @@ async function exportPng(poster: boolean, includeTitle: boolean) {
     c.strokeStyle='#d5b99947';c.lineWidth=.8;c.strokeRect(29,29,width-58,height-58);
     c.textAlign='center';
     if(includeTitle){
-      const name=title.trim() || caption();
+      const name=snapshot.title;
       c.font='italic 52px Georgia';
       const size=Math.max(22,Math.min(52,52*620/Math.max(1,c.measureText(name).width)));
       c.font=`italic ${size}px Georgia`;
@@ -315,24 +491,35 @@ async function exportPng(poster: boolean, includeTitle: boolean) {
     c.fillStyle='#c9a989';c.font='11px monospace';
     c.fillText('W H A T   K E E P S   U S   G O I N G',width/2,923);
   }
-  const blob=await new Promise<Blob | null>(resolve=>picture.toBlob(resolve,'image/png'));
-  if(!blob) throw new Error('PNG encoding failed');
-  const src=URL.createObjectURL(blob);
-  const a=document.createElement('a');
-  a.href=src;a.download=poster?'what-keeps-us-going-poster.png':'what-keeps-us-going-artwork.png';
-  a.click();setTimeout(()=>URL.revokeObjectURL(src),1800);
-}
-element('save-png').addEventListener('click',async ()=>{
-  const button=element<HTMLButtonElement>('save-png');
-  const status=element('print-status');
-  const poster=download.querySelector<HTMLInputElement>('input[name="print"]:checked')?.value==='poster';
-  button.disabled=true;status.textContent='Preparing PNG…';
+  let blob: Blob | null;
+  try { blob = await new Promise<Blob | null>(resolve => picture.toBlob(resolve, 'image/png')); }
+  finally { picture.width = picture.height = 0; }
+  if (!blob) throw new Error('PNG encoding failed');
+  const src = URL.createObjectURL(blob);
   try {
-    await exportPng(poster,element<HTMLInputElement>('include-title').checked);
-    download.close();
-  } catch { status.textContent='The PNG could not be saved. Try again.'; }
-  finally {button.disabled=false;}
+    const a = document.createElement('a');
+    a.href = src;
+    a.download = poster ? 'what-keeps-us-going-poster.png' : 'what-keeps-us-going-artwork.png';
+    a.click();
+  } finally { setTimeout(() => URL.revokeObjectURL(src), 1800); }
+}
+element('save-png').addEventListener('click', async () => {
+  const button = element<HTMLButtonElement>('save-png');
+  if (button.disabled) return;
+  const view = downloadView;
+  const owns = () => download.open && view === downloadView;
+  const status = element('print-status');
+  const poster = download.querySelector<HTMLInputElement>('input[name="print"]:checked')?.value === 'poster';
+  const snapshot = { values: [...values], title: caption() };
+  button.disabled = true;
+  status.textContent = 'Preparing PNG…';
+  try {
+    await exportPng(snapshot, poster, element<HTMLInputElement>('include-title').checked);
+    if (owns()) download.close();
+  } catch {
+    if (owns()) status.textContent = 'The PNG could not be saved. Try again.';
+  } finally { button.disabled = false; }
 });
 
 new ResizeObserver(updateSize).observe(stage);
-updateSize();refresh();kick();
+updateSize();refresh();showSession();kick();
