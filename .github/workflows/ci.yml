@@ -38,6 +38,7 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - run: pnpm test
       - run: pnpm build
         env:
           VITE_SITE_URL: https://olgaiv39.github.io/advent-of-slop-13-energy-sources
@@ -66,6 +67,7 @@ jobs:
           curl --retry 5 --retry-connrefused --retry-delay 1 -fsS "$url" -o /dev/null
           node scripts/verify-site.mjs served "$url" "$GITHUB_SHA"
           node scripts/ci-browser.cjs "$url"
+          node scripts/ci-reliability.cjs "$url"
       - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7
         if: always() && hashFiles('qa-output/**') != ''
         with:
