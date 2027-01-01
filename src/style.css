@@ -160,3 +160,9 @@ dialog :is(label,input[type='radio'],input[type='checkbox']) { accent-color:#e1c
   .slider input { min-height:23px; }
   .groups summary { min-height:43px; }
 }
+
+.session-notice { margin-top:10px; padding:9px 10px; border:1px solid var(--line); }
+.session-notice p, .session-status { margin:0 0 7px; color:var(--muted); font-size:.78rem; line-height:1.45; }
+.session-notice p:empty, #review-status:empty { display:none; }
+.session-actions { display:flex; flex-wrap:wrap; gap:5px; }
+.session-actions button { min-height:36px; }

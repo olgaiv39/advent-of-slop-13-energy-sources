@@ -25,9 +25,9 @@ export const presets = [
 ] as const;
 
 export function valuesFrom(value: unknown): number[] | null {
-  if (!Array.isArray(value) || value.length !== sources.length ||
-    !value.every(n => Number.isInteger(n) && n >= -100 && n <= 100)) return null;
-  return [...value];
+  if (!Array.isArray(value) || value.length !== sources.length) return null;
+  const values = [...value];
+  return values.every(n => Number.isInteger(n) && n >= -100 && n <= 100) ? values : null;
 }
 
 export function toHash(values: readonly number[]) {

@@ -1,3 +1,5 @@
+import { copyLink } from './clipboard';
+
 const site = 'https://advent-of-slop.quesma.com';
 
 const css = `
@@ -72,6 +74,14 @@ const css = `
     gap: 0.5em;
     padding: 0.4rem 0.75rem;
   }
+  .copy-fallback, .copy-note {
+    box-sizing: border-box;
+    font: inherit;
+    width: min(13rem, 95vw);
+    padding: 0.4rem 0.75rem;
+  }
+  .copy-note { color: #f6ecd6; }
+  .copy-note:empty { display: none; }
   svg {
     width: 1em;
     height: 1em;
@@ -126,7 +136,7 @@ const button = (text: string): HTMLButtonElement => {
 
 // "Share", at the right end of the label: a click opens a list of the networks and "Copy link" under it. What is
 // shared is this page, under its own title.
-const share = (host: HTMLElement): [HTMLButtonElement, HTMLElement] => {
+const share = (host: HTMLElement, signal: AbortSignal): [HTMLButtonElement, HTMLElement] => {
   const opener = button('Share');
   opener.className = 'share';
   opener.setAttribute('aria-expanded', 'false');
@@ -142,30 +152,54 @@ const share = (host: HTMLElement): [HTMLButtonElement, HTMLElement] => {
     return { anchor, href };
   });
   const copy = button('Copy link');
-  menu.append(...links.map(({ anchor }) => anchor), copy);
+  const fallback = document.createElement('input');
+  fallback.className = 'copy-fallback';
+  fallback.setAttribute('aria-label', 'Page link');
+  fallback.readOnly = fallback.hidden = true;
+  const status = document.createElement('div');
+  status.className = 'copy-note';
+  status.setAttribute('role', 'status');
+  menu.append(...links.map(({ anchor }) => anchor), copy, fallback, status);
 
   const address = (): string => location.origin + location.pathname;
+  let revision = 0;
   let shown = false;
   const open = (next: boolean): void => {
+    revision++;
     shown = next;
     menu.hidden = !shown;
     opener.setAttribute('aria-expanded', String(shown));
     copy.textContent = 'Copy link';
-    // The page may have set its title since it loaded.
+    fallback.hidden = true;
+    status.textContent = '';
     if (shown) for (const { anchor, href } of links) anchor.href = href(address(), document.title);
   };
 
-  opener.addEventListener('click', () => open(!shown));
+  opener.addEventListener('click', () => open(!shown), { signal });
   copy.addEventListener('click', async () => {
-    await navigator.clipboard.writeText(address());
-    copy.textContent = 'Link copied';
-  });
-  document.addEventListener('click', (event) => {
-    if (!event.composedPath().includes(host)) open(false);
-  });
-  document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape') open(false);
-  });
+    const current = ++revision;
+    const url = address();
+    const owns = () => shown && current === revision && !signal.aborted;
+    try {
+      await copyLink(url, owns);
+      if (!owns()) return;
+      fallback.hidden = true;
+      copy.textContent = status.textContent = 'Link copied';
+    } catch {
+      if (!owns()) return;
+      fallback.value = url;
+      fallback.hidden = false;
+      fallback.focus();
+      fallback.select();
+      status.textContent = 'Copy the selected link.';
+    }
+  }, { signal });
+  document.addEventListener('click', event => {
+    if (shown && !event.composedPath().includes(host)) open(false);
+  }, { signal });
+  document.addEventListener('keydown', event => {
+    if (shown && event.key === 'Escape') open(false);
+  }, { signal });
   return [opener, menu];
 };
 
@@ -178,6 +212,8 @@ const link = (part: 'site' | 'day' | 'name', href: string, text: string): HTMLAn
 };
 
 class AdventBadge extends HTMLElement {
+  private connection?: AbortController;
+
   connectedCallback(): void {
     const day = Number(this.getAttribute('day'));
     if (!Number.isInteger(day) || day < 1 || day > 24) {
@@ -187,6 +223,7 @@ class AdventBadge extends HTMLElement {
     if (name === null || name.trim() === '') {
       throw new Error('<advent-badge> needs name="...", the title of its day, such as name="Living fishtank"');
     }
+    this.connection = new AbortController();
     const style = document.createElement('style');
     style.textContent = css;
     const label = document.createElement('nav');
@@ -196,9 +233,14 @@ class AdventBadge extends HTMLElement {
       link('site', `${site}/`, 'Advent of AI Slop'),
       door,
       link('name', `${site}/day/${day}/`, name),
-      ...share(this),
+      ...share(this, this.connection.signal),
     );
-    this.attachShadow({ mode: 'open' }).append(style, label);
+    const shadow = this.shadowRoot ?? this.attachShadow({ mode: 'open' });
+    shadow.replaceChildren(style, label);
+  }
+
+  disconnectedCallback(): void {
+    this.connection?.abort();
   }
 }
 

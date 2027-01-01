@@ -23,3 +23,9 @@ pnpm build
 ## Docker
 
 Run `docker compose up --build` to serve the production build locally. See the [Docker guide](docs/docker.md) for the port, development and validation commands.
+
+## Local portraits and links
+
+Opening a configuration link shows an editable preview. Its settings and optional title stay in that tab until you choose **Save as my portrait** and review the current browser slot. **Return to my portrait** restores the local draft. Configuration links carry only the 19 settings. The Advent badge shares the page address without a configuration.
+
+Storage failures leave changes open in the tab. Use **Retry saving** or **Review storage** to resume. The review checks the same saved bytes again before replacing them. Another tab can still write between a browser storage read and write, since localStorage has no transaction covering both operations.
